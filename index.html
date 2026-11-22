@@ -57,6 +57,25 @@
   .langbar { display:flex; justify-content:flex-end; gap:6px; margin-bottom:8px; }
   .langbar button { font-family:inherit; border:1px solid #d1d5db; background:#fff; color:#6b7280; border-radius:20px; padding:4px 12px; font-size:12px; cursor:pointer; }
   .langbar button.active { background:#6366f1; color:#fff; border-color:#6366f1; font-weight:700; }
+  .cell.shift { background:#e0e7ff; color:#3730a3; font-weight:700; }
+  .cell.shift.sun, .cell.shift.sat { color:#3730a3; }
+  .cell .shcode { font-size:12px; line-height:1.1; padding:0 2px; }
+  .pill.shiftpill { background:#e0e7ff; color:#3730a3; }
+  .shiftwrap { margin-top:10px; }
+  .shifthd { font-size:12px; color:#6b7280; margin-bottom:4px; }
+  .sheet-bg { position:fixed; inset:0; background:rgba(15,23,42,.45); display:flex; align-items:flex-end; justify-content:center; z-index:40; }
+  .sheet { background:#fff; width:100%; max-width:480px; border-radius:16px 16px 0 0; padding:16px 16px 22px; animation:up .18s ease; }
+  @keyframes up { from{ transform:translateY(30px); opacity:.5; } to{ transform:none; opacity:1; } }
+  .sheet h3 { margin:2px 0 10px; font-size:16px; }
+  .sheet .lbl { font-size:12px; color:#6b7280; margin:8px 0 6px; }
+  .sheet .row { display:flex; flex-wrap:wrap; gap:8px; }
+  .sheet .opt { border:1px solid #d1d5db; background:#fff; border-radius:10px; padding:10px 12px; font-size:14px; cursor:pointer; }
+  .sheet .opt.leave { background:#fee2e2; border-color:#fecaca; color:#b91c1c; font-weight:700; }
+  .sheet .opt.leave.on { outline:2px solid #ef4444; }
+  .sheet .opt.shiftopt { background:#eef2ff; border-color:#c7d2fe; color:#3730a3; font-weight:700; }
+  .sheet .opt.shiftopt.on { outline:2px solid #6366f1; }
+  .sheet .opt.clear { background:#f3f4f6; color:#6b7280; }
+  .sheet .close { width:100%; padding:12px; margin-top:12px; border:none; border-radius:10px; background:#111827; color:#fff; font-size:15px; font-weight:700; cursor:pointer; }
 </style>
 </head>
 <body>
@@ -133,7 +152,15 @@ const I18N = {
     warn: cap => `⚠ 已超過建議 ${cap} 天，請確認是否已與同事協調 / Melebihi ${cap} hari, harap koordinasi`,
     designatedHover: '已指定 / Dipilih：',
     cancelConfirm: md => `取消原本已申請的 ${md}？\nBatalkan ${md} yang sudah diajukan?`,
-    clearConfirm: '未選任何日期、年假也是 0，將清除你這個月的申請，確定？\nTidak ada tanggal & cuti tahunan 0 — hapus pengajuan bulan ini?'
+    clearConfirm: '未選任何日期、年假也是 0，將清除你這個月的申請，確定？\nTidak ada tanggal & cuti tahunan 0 — hapus pengajuan bulan ini?',
+    calHintShift: '點日期：選休假或指定班別<br>Ketuk tanggal: pilih cuti atau shift',
+    shiftSectionTitle: '已指定班別 / Shift dipilih',
+    dmLeaveLbl: '休假 / Cuti',
+    dmLeave: '休假 / Cuti',
+    dmShiftLbl: '指定班別 / Pilih shift',
+    dmNoShift: '此職稱無可選班別 / Tidak ada shift',
+    dmClear: '清除此日 / Hapus hari ini',
+    dmClose: '完成 / Selesai'
   },
   en: {
     dow: 'SMTWTFS',
@@ -176,7 +203,15 @@ const I18N = {
     warn: cap => `⚠ Over the suggested ${cap} days — please confirm you've coordinated with coworkers`,
     designatedHover: 'Requested: ',
     cancelConfirm: md => `Cancel ${md} that was already requested?`,
-    clearConfirm: 'No dates selected and annual leave is 0 — this will clear your request for this month. Continue?'
+    clearConfirm: 'No dates selected and annual leave is 0 — this will clear your request for this month. Continue?',
+    calHintShift: 'Tap a date: choose leave or a specific shift',
+    shiftSectionTitle: 'Shifts requested',
+    dmLeaveLbl: 'Leave',
+    dmLeave: 'Take leave',
+    dmShiftLbl: 'Request a shift',
+    dmNoShift: 'No selectable shift for this position',
+    dmClear: 'Clear this day',
+    dmClose: 'Done'
   }
 };
 let LANG = 'zh';
@@ -214,6 +249,9 @@ function deadlineLabel(y,m){
 
 // ── 狀態 ─────────────────────────────────────────────
 let profile = null, employees = [], rules = {}, empId = null, empName = null;
+let shiftTypes = [], positions = [], depts = [];   // 指定班別用
+let shiftEligible = false, myCand = [];            // 本人是否可指定班別、可選班別清單
+const shiftPick = {};                              // 本月已指定班別 {日:shiftId}
 let CY = 0, CM = 0;                 // 目前選取的年 / 月(0-based)
 let noticeReqs = [];               // 本月 ≥ NOTICE_MIN_DAYS 天的申請(月曆藍點用)
 let annualDays = 0;                // 本月申請的年假天數(不指定日期)
@@ -229,6 +267,17 @@ const $app = document.getElementById('app');
 function esc(s){ return (s||'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 function nameOf(id){ const e = employees.find(x=>x.id===id); return e ? e.name : id; }
 function showBoot(html, isErr){ $app.innerHTML = `<div class="${isErr?'msg err':'loading'}">${html}</div>`; }
+const shById = id => shiftTypes.find(s => s.id === id);
+// 是否為「客務與管理部」（可指定班別）
+function isShiftDept(emp){ const dept = depts.find(x => x.id === emp.deptId) || {}; return /客務|管理/.test(dept.name || ''); }
+// 該員工職稱可排班別（沿用主系統 candShifts 邏輯：職稱→部門班別，再依工時過濾）
+function candShiftsFor(emp){
+  const p = positions.find(x => x.id === emp.positionId);
+  let ids = (p && p.shifts && p.shifts.length) ? p.shifts : ((depts.find(x=>x.id===emp.deptId) || {}).shifts || []);
+  let list = ids.map(shById).filter(Boolean);
+  if (emp.workHourType != null){ const m = list.filter(s => s.workHours === emp.workHourType); if (m.length) list = m; }
+  return list;
+}
 
 // ── 啟動 ─────────────────────────────────────────────
 (async function start(){
@@ -249,6 +298,9 @@ function showBoot(html, isErr){ $app.innerHTML = `<div class="${isErr?'msg err':
     const d = snap.exists ? snap.data() : {};
     employees = (d.employees || []).filter(e => e.active !== false);
     rules = d.rules || {};
+    shiftTypes = d.shiftTypes || [];
+    positions = d.positions || [];
+    depts = d.depts || [];
     if (bind.exists && bind.data().empId && employees.some(e => e.id === bind.data().empId)) {
       empId = bind.data().empId;
       empName = nameOf(empId);
@@ -282,12 +334,18 @@ async function loadMonth(){
   annualDays = 0;
   myGuo = 0;
   dayPeers = {};
+  Object.keys(shiftPick).forEach(k => delete shiftPick[k]);
   try {
     const snap = await db.collection('leaveRequests').doc(keyOf(CY,CM)).get();
     const reqs = (snap.exists && snap.data().requests) ? snap.data().requests : [];
     reqs.filter(r => r.empId === empId && r.source === 'line' && r.kind === 'designated')
         .forEach(r => (r.dates || []).forEach(dt => {
           const d = parseInt(dt.slice(-2), 10); if (d) selected.add(d);
+        }));
+    // 本人本月已指定的班別（預載，可再修改）
+    reqs.filter(r => r.empId === empId && r.source === 'line' && r.kind === 'shift')
+        .forEach(r => Object.keys(r.shiftDates || {}).forEach(dt => {
+          const d = parseInt(dt.slice(-2), 10); if (d) shiftPick[d] = r.shiftDates[dt];
         }));
     submittedDates = new Set(selected);   // 記住上次已送出的日期
     noticeReqs = reqs.filter(r => r.kind === 'designated' && maxRun(r.dates) >= NOTICE_MIN_DAYS);
@@ -356,6 +414,9 @@ function renderBind(){
 
 // ── 進入申請畫面：預設最早開放月 ─────────────────────
 async function enterForm(){
+  const me = employees.find(e => e.id === empId) || {};
+  shiftEligible = isShiftDept(me);
+  myCand = shiftEligible ? candShiftsFor(me) : [];
   const months = openMonths();
   CY = months[0].y; CM = months[0].m;
   await loadMonth();
@@ -382,12 +443,13 @@ function renderForm(months){
         <select class="month-select" id="monthSel">${monthOpts}</select>
         <div class="deadline" id="deadline"></div>
       </div>
-      <div class="cal-head"><div class="cal-title" id="calTitle"></div><div style="font-size:12px;color:#9ca3af">${T().calHint}</div></div>
+      <div class="cal-head"><div class="cal-title" id="calTitle"></div><div style="font-size:12px;color:#9ca3af">${shiftEligible ? T().calHintShift : T().calHint}</div></div>
       <div class="grid" id="cal"></div>
       <div id="peerList"></div>
       <div class="count">${T().selectedCount[0]} <b id="cnt">0</b> ${T().selectedCount[1]}</div>
       <div class="warn" id="warn"></div>
       <div class="selected-list" id="sellist"></div>
+      ${shiftEligible ? `<div class="shiftwrap"><div class="shifthd">${T().shiftSectionTitle}</div><div class="selected-list" id="shiftlist"></div></div>` : ''}
       <div class="month-row" style="margin-top:14px;border-top:1px solid #f0f0f0;padding-top:12px">
         <label>${T().annualLabel}</label>
         <select class="month-select" id="annualSel">${
@@ -488,9 +550,12 @@ function buildCalendar(){
     el.className = `cell ${cls}`;
     const peer = dayPeers[d];
     el.title = peer ? (T().designatedHover + peer.names.join('、')) : '';
-    el.innerHTML = `${d}${peer ? `<span class="peer">${peer.count}</span>` : ''}`;
+    const sh = shiftPick[d] ? shById(shiftPick[d]) : null;
+    if (sh){ el.classList.add('shift'); el.innerHTML = `<span class="shcode">${esc(sh.code)||'班'}</span>${peer ? `<span class="peer">${peer.count}</span>` : ''}`; }
+    else { el.innerHTML = `${d}${peer ? `<span class="peer">${peer.count}</span>` : ''}`; }
     el.dataset.d = d;
     el.onclick = () => {
+      if (shiftEligible){ openDayModal(d); return; }   // 客務與管理部：點日期跳選單
       if (selected.has(d)) {
         // 防呆：取消「原本已送出」的日期時先確認，避免手殘刪掉
         if (submittedDates.has(d) && !confirm(T().cancelConfirm(`${CM+1}/${d}`))) return;
@@ -504,6 +569,39 @@ function buildCalendar(){
   }
 }
 
+function redrawCal(){ buildCalendar(); refresh(); }
+
+// 客務與管理部：點某天 → 選休假 or 指定班別
+function openDayModal(d){
+  const isLeave = selected.has(d), curSh = shiftPick[d] || null;
+  const shiftBtns = myCand.map(s =>
+    `<button class="opt shiftopt ${curSh===s.id?'on':''}" data-sh="${s.id}">${esc(s.code)}${s.startTime?` <span style="font-weight:400">${s.startTime}–${s.endTime}</span>`:''}</button>`
+  ).join('') || `<span style="color:#9ca3af;font-size:13px">${T().dmNoShift}</span>`;
+  const bg = document.createElement('div');
+  bg.className = 'sheet-bg';
+  bg.innerHTML = `<div class="sheet">
+    <h3>${CM+1}/${d}（${T().dow[new Date(CY,CM,d).getDay()]}）</h3>
+    <div class="lbl">${T().dmLeaveLbl}</div>
+    <div class="row"><button class="opt leave ${isLeave?'on':''}" data-act="leave">${T().dmLeave}</button></div>
+    <div class="lbl">${T().dmShiftLbl}</div>
+    <div class="row">${shiftBtns}</div>
+    ${(isLeave||curSh) ? `<div class="row" style="margin-top:10px"><button class="opt clear" data-act="clear">${T().dmClear}</button></div>` : ''}
+    <button class="close" data-act="close">${T().dmClose}</button>
+  </div>`;
+  const kill = () => { if (bg.parentNode) document.body.removeChild(bg); };
+  bg.onclick = (e) => {
+    if (e.target === bg) { kill(); return; }
+    const shb = e.target.closest('[data-sh]');
+    if (shb){ shiftPick[d] = shb.dataset.sh; selected.delete(d); kill(); redrawCal(); return; }
+    const act = e.target.closest('[data-act]'); if (!act) return;
+    const a = act.dataset.act;
+    if (a === 'leave'){ if (selected.has(d)) selected.delete(d); else { selected.add(d); delete shiftPick[d]; } kill(); redrawCal(); }
+    else if (a === 'clear'){ selected.delete(d); delete shiftPick[d]; kill(); redrawCal(); }
+    else kill();
+  };
+  document.body.appendChild(bg);
+}
+
 function refresh(){
   document.querySelectorAll('.cell[data-d]').forEach(el => {
     el.classList.toggle('sel', selected.has(parseInt(el.dataset.d,10)));
@@ -514,19 +612,38 @@ function refresh(){
   const list = [...selected].sort((a,b)=>a-b)
     .map(d => `<span class="pill">${CM+1}/${d}（${T().dow[new Date(CY,CM,d).getDay()]}）</span>`).join('');
   document.getElementById('sellist').innerHTML = list;
+  const sl = document.getElementById('shiftlist');
+  if (sl){
+    sl.innerHTML = Object.keys(shiftPick).map(Number).sort((a,b)=>a-b).map(d => {
+      const s = shById(shiftPick[d]);
+      return `<span class="pill shiftpill">${CM+1}/${d} ${esc(s?s.code:'班')}</span>`;
+    }).join('');
+  }
 }
 
 async function submit(){
   const btn = document.getElementById('submit');
-  if (selected.size === 0 && annualDays === 0 && !confirm(T().clearConfirm)) return;
+  const shiftCount = Object.keys(shiftPick).length;
+  if (selected.size === 0 && annualDays === 0 && shiftCount === 0 && !confirm(T().clearConfirm)) return;
   btn.disabled = true; btn.textContent = T().submitting;
   try {
     const ref = db.collection('leaveRequests').doc(keyOf(CY,CM));
     await db.runTransaction(async tx => {
       const snap = await tx.get(ref);
       let reqs = (snap.exists && snap.data().requests) ? snap.data().requests.slice() : [];
-      reqs = reqs.filter(r => !(r.empId === empId && r.source === 'line' && (r.kind === 'designated' || r.kind === 'annual')));
+      reqs = reqs.filter(r => !(r.empId === empId && r.source === 'line' && (r.kind === 'designated' || r.kind === 'annual' || r.kind === 'shift')));
       const stamp = new Date().toISOString();
+      if (shiftCount > 0){
+        const shiftDates = {};
+        Object.keys(shiftPick).map(Number).sort((a,b)=>a-b).forEach(d => { shiftDates[dstr(CY,CM,d)] = shiftPick[d]; });
+        reqs.push({
+          empId, kind:'shift', status:'pending',
+          shiftDates, days: shiftCount,
+          note:'LINE 指定班別申請', source:'line',
+          lineUserId: profile.userId, lineName: profile.displayName,
+          submittedAt: stamp
+        });
+      }
       if (selected.size > 0){
         reqs.push({
           empId, kind:'designated', status:'pending',
