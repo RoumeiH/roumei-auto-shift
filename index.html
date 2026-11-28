@@ -268,15 +268,23 @@ function esc(s){ return (s||'').replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;',
 function nameOf(id){ const e = employees.find(x=>x.id===id); return e ? e.name : id; }
 function showBoot(html, isErr){ $app.innerHTML = `<div class="${isErr?'msg err':'loading'}">${html}</div>`; }
 const shById = id => shiftTypes.find(s => s.id === id);
+// 以開始時間點顯示（8~、11~、00~…）
+function startLabel(sid){ const s = shById(sid); if (!s) return '班'; const h = parseInt((s.startTime || '0').slice(0, 2), 10); return (h === 0 ? '00' : String(h)) + '~'; }
 // 是否為「客務與管理部」（可指定班別）
 function isShiftDept(emp){ const dept = depts.find(x => x.id === emp.deptId) || {}; return /客務|管理/.test(dept.name || ''); }
-// 該員工職稱可排班別（沿用主系統 candShifts 邏輯：職稱→部門班別，再依工時過濾）
-function candShiftsFor(emp){
-  const p = positions.find(x => x.id === emp.positionId);
-  let ids = (p && p.shifts && p.shifts.length) ? p.shifts : ((depts.find(x=>x.id===emp.deptId) || {}).shifts || []);
-  let list = ids.map(shById).filter(Boolean);
-  if (emp.workHourType != null){ const m = list.filter(s => s.workHours === emp.workHourType); if (m.length) list = m; }
-  return list;
+// 指定班別選項：固定六個開始時間（8、11、14、17、19、00 點）
+// 每個開始時間自動對到「工時相符、非加班/國加/休加」的那支班；若無相符工時則取同開始時間的第一支
+const FIXED_STARTS = [8, 11, 14, 17, 19, 0];
+function sixShiftsFor(emp){
+  const norm = shiftTypes.filter(s => s.active !== false && !/[加+]/.test(s.code || '') && !/[加+]/.test(s.name || ''));
+  return FIXED_STARTS.map(h => {
+    const hh = String(h).padStart(2, '0');
+    const cands = norm.filter(s => (s.startTime || '').slice(0, 2) === hh);
+    if (!cands.length) return null;
+    const byHour = emp.workHourType != null ? cands.filter(s => s.workHours === emp.workHourType) : [];
+    const pick = byHour[0] || cands[0];
+    return { id: pick.id, code: pick.code, startTime: pick.startTime, endTime: pick.endTime, label: (h === 0 ? '00' : String(h)) + '~' };
+  }).filter(Boolean);
 }
 
 // ── 啟動 ─────────────────────────────────────────────
@@ -416,7 +424,7 @@ function renderBind(){
 async function enterForm(){
   const me = employees.find(e => e.id === empId) || {};
   shiftEligible = isShiftDept(me);
-  myCand = shiftEligible ? candShiftsFor(me) : [];
+  myCand = shiftEligible ? sixShiftsFor(me) : [];
   const months = openMonths();
   CY = months[0].y; CM = months[0].m;
   await loadMonth();
@@ -551,7 +559,7 @@ function buildCalendar(){
     const peer = dayPeers[d];
     el.title = peer ? (T().designatedHover + peer.names.join('、')) : '';
     const sh = shiftPick[d] ? shById(shiftPick[d]) : null;
-    if (sh){ el.classList.add('shift'); el.innerHTML = `<span class="shcode">${esc(sh.code)||'班'}</span>${peer ? `<span class="peer">${peer.count}</span>` : ''}`; }
+    if (sh){ el.classList.add('shift'); el.innerHTML = `<span class="shcode">${esc(startLabel(shiftPick[d]))}</span>${peer ? `<span class="peer">${peer.count}</span>` : ''}`; }
     else { el.innerHTML = `${d}${peer ? `<span class="peer">${peer.count}</span>` : ''}`; }
     el.dataset.d = d;
     el.onclick = () => {
@@ -575,7 +583,7 @@ function redrawCal(){ buildCalendar(); refresh(); }
 function openDayModal(d){
   const isLeave = selected.has(d), curSh = shiftPick[d] || null;
   const shiftBtns = myCand.map(s =>
-    `<button class="opt shiftopt ${curSh===s.id?'on':''}" data-sh="${s.id}">${esc(s.code)}${s.startTime?` <span style="font-weight:400">${s.startTime}–${s.endTime}</span>`:''}</button>`
+    `<button class="opt shiftopt ${curSh===s.id?'on':''}" data-sh="${s.id}">${esc(s.label)}</button>`
   ).join('') || `<span style="color:#9ca3af;font-size:13px">${T().dmNoShift}</span>`;
   const bg = document.createElement('div');
   bg.className = 'sheet-bg';
@@ -615,8 +623,7 @@ function refresh(){
   const sl = document.getElementById('shiftlist');
   if (sl){
     sl.innerHTML = Object.keys(shiftPick).map(Number).sort((a,b)=>a-b).map(d => {
-      const s = shById(shiftPick[d]);
-      return `<span class="pill shiftpill">${CM+1}/${d} ${esc(s?s.code:'班')}</span>`;
+      return `<span class="pill shiftpill">${CM+1}/${d} ${esc(startLabel(shiftPick[d]))}</span>`;
     }).join('');
   }
 }
