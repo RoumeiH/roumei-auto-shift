@@ -133,6 +133,8 @@ const I18N = {
     calHint: '點日期切換休假 · 藍字=同事已指定人數<br>Ketuk tanggal · Angka biru=jumlah rekan',
     peerTitleAll: '👥 本月全部部門同事已指定 / Semua dept. bulan ini',
     peerTitleDept: '👥 本月同部門同事已指定 / Rekan sedept. bulan ini',
+    shiftPeerTitleAll: '🕘 本月全部部門同事指定班 / Shift semua dept.',
+    shiftPeerTitleDept: '🕘 本月同部門同事指定班 / Shift rekan sedept.',
     statSun: '例假(日)<br>Minggu',
     statSat: '休假(六)<br>Sabtu',
     statGuo: '國定<br>Libur',
@@ -184,6 +186,8 @@ const I18N = {
     calHint: 'Tap a date to toggle leave · Blue number = coworkers already requested',
     peerTitleAll: '👥 All departments this month',
     peerTitleDept: '👥 Coworkers (same dept.) this month',
+    shiftPeerTitleAll: '🕘 Shifts requested — all departments',
+    shiftPeerTitleDept: '🕘 Shifts requested by coworkers (same dept.)',
     statSun: 'Sun off',
     statSat: 'Sat off',
     statGuo: 'Public',
@@ -257,7 +261,8 @@ let noticeReqs = [];               // 本月 ≥ NOTICE_MIN_DAYS 天的申請(�
 let annualDays = 0;                // 本月申請的年假天數(不指定日期)
 let myGuo = 0;                     // 本月主管已套用給本人的國定假日天數
 let allNotices = [];               // 跨所有開放月份的長假公告(≥ NOTICE_MIN_DAYS 天)
-let dayPeers = {};                 // 同事在本月各日已指定：{日:{count,names[]}}
+let dayPeers = {};                 // 同事在本月各日已指定假：{日:{count,names[]}}
+let shiftPeers = {};               // 同事在本月各日指定班：{日:[{name,label}]}
 let peerScopeAll = false;          // true=主管看全部部門；false=一般員工看同部門
 let bindLocked = false;            // 主管鎖定綁定後，員工不可自行重新綁定
 const selected = new Set();
@@ -342,6 +347,7 @@ async function loadMonth(){
   annualDays = 0;
   myGuo = 0;
   dayPeers = {};
+  shiftPeers = {};
   Object.keys(shiftPick).forEach(k => delete shiftPick[k]);
   try {
     const snap = await db.collection('leaveRequests').doc(keyOf(CY,CM)).get();
@@ -370,6 +376,13 @@ async function loadMonth(){
           const d = parseInt(dt.slice(8, 10), 10); if (!d) return;
           (dayPeers[d] = dayPeers[d] || { count: 0, names: [] });
           dayPeers[d].count++; dayPeers[d].names.push(nameOf(r.empId));
+        }));
+    // 同事本月指定的「班別」（同部門互看；主管看全部；不含本人）
+    reqs.filter(r => r.kind === 'shift' && r.status !== 'rejected' && r.status !== 'cancelled' && r.empId !== empId
+                     && (peerScopeAll || (employees.find(e => e.id === r.empId) || {}).deptId === me.deptId))
+        .forEach(r => Object.keys(r.shiftDates || {}).forEach(dt => {
+          const d = parseInt(dt.slice(8, 10), 10); if (!d) return;
+          (shiftPeers[d] = shiftPeers[d] || []).push({ name: nameOf(r.empId), label: startLabel(r.shiftDates[dt]) });
         }));
   } catch(e){ /* 忽略 */ }
 }
@@ -454,6 +467,7 @@ function renderForm(months){
       <div class="cal-head"><div class="cal-title" id="calTitle"></div><div style="font-size:12px;color:#9ca3af">${shiftEligible ? T().calHintShift : T().calHint}</div></div>
       <div class="grid" id="cal"></div>
       <div id="peerList"></div>
+      <div id="shiftPeerList"></div>
       <div class="count">${T().selectedCount[0]} <b id="cnt">0</b> ${T().selectedCount[1]}</div>
       <div class="warn" id="warn"></div>
       <div class="selected-list" id="sellist"></div>
@@ -496,6 +510,7 @@ function rebuild(){
   renderStat();
   buildCalendar();
   renderPeerList();
+  renderShiftPeers();
   const as = document.getElementById('annualSel'); if (as) as.value = String(annualDays);
   refresh();
 }
@@ -511,6 +526,20 @@ function renderPeerList(){
   ).join('');
   box.innerHTML = `<div style="background:#eff6ff;border:1px solid #bfdbfe;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:12px;line-height:1.7;color:#1e40af">
     <div style="font-weight:700;margin-bottom:4px">${peerScopeAll ? T().peerTitleAll : T().peerTitleDept}</div>${items}</div>`;
+}
+
+// 本月同事指定的「班別」名單（哪天、誰、什麼班）——同部門互看；主管看全部
+function renderShiftPeers(){
+  const box = document.getElementById('shiftPeerList');
+  if (!box) return;
+  const days = Object.keys(shiftPeers).map(Number).sort((a,b)=>a-b);
+  if (!days.length){ box.innerHTML = ''; return; }
+  const items = days.map(d => {
+    const who = shiftPeers[d].map(p => `${esc(p.name)}（${esc(p.label)}）`).join('、');
+    return `<div style="padding:1px 0"><b style="color:#6366f1">${CM+1}/${d}</b>（${T().dow[new Date(CY,CM,d).getDay()]}）：${who}</div>`;
+  }).join('');
+  box.innerHTML = `<div style="background:#eef2ff;border:1px solid #c7d2fe;border-radius:10px;padding:10px 12px;margin:10px 0;font-size:12px;line-height:1.7;color:#3730a3">
+    <div style="font-weight:700;margin-bottom:4px">${peerScopeAll ? T().shiftPeerTitleAll : T().shiftPeerTitleDept}</div>${items}</div>`;
 }
 
 // 本月可休統計：例假(週日數) + 休假(週六數) + 國定(主管已套用給本人) = 當月可休合計
